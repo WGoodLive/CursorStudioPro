@@ -132,8 +132,8 @@ public final class ThemeManager: ObservableObject {
             throw ThemeManagerError.bridgeUnavailable
         }
 
-        _ = bridge.resetSystemCoreCursors()
         replaySystemBackupIfPresent()
+        _ = bridge.resetSystemCoreCursors()
 
         appliedThemeID = nil
         savePersistedState()

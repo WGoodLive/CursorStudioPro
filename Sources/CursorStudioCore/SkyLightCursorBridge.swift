@@ -255,7 +255,7 @@ public final class SkyLightCursorBridge: CursorSystemBridge, @unchecked Sendable
         return coreCursorUnregisterAll(cid) == 0
     }
 
-    /// Unregisters custom overrides AND re-seeds all native HIServices system cursors (0..<45).
+    /// Unregisters custom overrides AND re-seeds all native HIServices + SIP-backed default Arrow/IBeam cursors.
     public func resetSystemCoreCursors() -> Bool {
         guard let mainConnectionID,
               let coreCursorUnregisterAll,
@@ -269,8 +269,73 @@ public final class SkyLightCursorBridge: CursorSystemBridge, @unchecked Sendable
         for cursorID: Int32 in 0..<45 {
             _ = coreCursorSet(cid, cursorID)
         }
+        restoreImmutableSystemPointerAndIBeam(cid: cid)
         _ = coreCursorSet(cid, 0)
         return err == 0
+    }
+
+    private func restoreImmutableSystemPointerAndIBeam(cid: Int32) {
+        guard let registerWithImages else { return }
+        let baseDirs = [
+            "/System/Library/PrivateFrameworks/AccessibilitySupport.framework/Versions/A/Frameworks/AccessibilityFoundation.framework/Versions/A/Resources/Cursors-macOS16",
+            "/System/Library/PrivateFrameworks/AccessibilitySupport.framework/Versions/A/Frameworks/AccessibilityFoundation.framework/Versions/A/Resources/Cursors"
+        ]
+        let fm = FileManager.default
+        guard let dir = baseDirs.first(where: { fm.fileExists(atPath: "\($0)/default-pointer-0.png") }) else {
+            return
+        }
+
+        let pointerReps: [CGImage] = (0...3).compactMap { idx in
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: "\(dir)/default-pointer-\(idx).png")) else {
+                return nil
+            }
+            return Self.decodePNGToSRGBCGImage(data)
+        }
+        if !pointerReps.isEmpty {
+            for ident in ["com.apple.coregraphics.Arrow", "com.apple.cursor.0"] {
+                var seed: Int32 = 0
+                _ = ident.withCString { cName in
+                    registerWithImages(
+                        cid,
+                        cName,
+                        true,
+                        true,
+                        CGSize(width: 28.0, height: 40.0),
+                        CGPoint(x: 5.0, y: 5.0),
+                        1,
+                        0.0,
+                        pointerReps as CFArray,
+                        &seed
+                    )
+                }
+            }
+        }
+
+        let ibeamReps: [CGImage] = (0...3).compactMap { idx in
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: "\(dir)/default-iBeam-\(idx).png")) else {
+                return nil
+            }
+            return Self.decodePNGToSRGBCGImage(data)
+        }
+        if !ibeamReps.isEmpty {
+            for ident in ["com.apple.coregraphics.IBeam", "com.apple.cursor.1"] {
+                var seed: Int32 = 0
+                _ = ident.withCString { cName in
+                    registerWithImages(
+                        cid,
+                        cName,
+                        true,
+                        true,
+                        CGSize(width: 23.0, height: 22.0),
+                        CGPoint(x: 12.0, y: 11.0),
+                        1,
+                        0.0,
+                        ibeamReps as CFArray,
+                        &seed
+                    )
+                }
+            }
+        }
     }
 
     private static func buildVerticalSpriteSheet(

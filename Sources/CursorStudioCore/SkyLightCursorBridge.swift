@@ -285,7 +285,7 @@ public final class SkyLightCursorBridge: CursorSystemBridge, @unchecked Sendable
             return
         }
 
-        let pointerReps: [CGImage] = (0...3).compactMap { idx in
+        let pointerReps: [CGImage] = (0...1).compactMap { idx in
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: "\(dir)/default-pointer-\(idx).png")) else {
                 return nil
             }
@@ -311,7 +311,7 @@ public final class SkyLightCursorBridge: CursorSystemBridge, @unchecked Sendable
             }
         }
 
-        let ibeamReps: [CGImage] = (0...3).compactMap { idx in
+        let ibeamReps: [CGImage] = (0...1).compactMap { idx in
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: "\(dir)/default-iBeam-\(idx).png")) else {
                 return nil
             }

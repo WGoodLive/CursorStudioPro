@@ -108,7 +108,11 @@ public enum CursorRole: String, CaseIterable, Codable, Sendable {
     public var macOSIdentifiers: [String] {
         switch self {
         case .arrow:
-            return ["com.apple.coregraphics.Arrow"]
+            return [
+                "com.apple.coregraphics.Arrow",
+                "com.apple.coregraphics.ArrowS",
+                "com.apple.cursor.0"
+            ]
         case .pointingHand:
             return ["com.apple.cursor.13"]
         case .openHand:
@@ -118,8 +122,10 @@ public enum CursorRole: String, CaseIterable, Codable, Sendable {
         case .iBeam:
             return [
                 "com.apple.coregraphics.IBeam",
+                "com.apple.coregraphics.IBeamS",
                 "com.apple.coregraphics.IBeamXOR",
-                "com.apple.cursor.26"
+                "com.apple.cursor.26",
+                "com.apple.cursor.1"
             ]
         case .wait:
             return [

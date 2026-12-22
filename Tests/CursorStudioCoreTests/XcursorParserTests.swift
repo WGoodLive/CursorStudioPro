@@ -12,7 +12,9 @@ struct XcursorParserTests {
 
         #expect(allIdentifiers.count >= 40)
         #expect(allIdentifiers.contains("com.apple.coregraphics.Arrow"))
+        #expect(allIdentifiers.contains("com.apple.coregraphics.ArrowS"))
         #expect(allIdentifiers.contains("com.apple.coregraphics.IBeam"))
+        #expect(allIdentifiers.contains("com.apple.coregraphics.IBeamS"))
         #expect(allIdentifiers.contains("com.apple.coregraphics.Wait"))
         #expect(allIdentifiers.contains("com.apple.cursor.13")) // PointingHand (Hover)
         #expect(allIdentifiers.contains("com.apple.cursor.12")) // OpenHand (Drag ready)

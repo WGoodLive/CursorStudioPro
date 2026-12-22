@@ -22,7 +22,9 @@ public extension CursorSystemBridge {
 public final class SkyLightCursorBridge: CursorSystemBridge, @unchecked Sendable {
     public static let coreGraphicsDefaultIdentifiers: [String] = [
         "com.apple.coregraphics.Arrow",
+        "com.apple.coregraphics.ArrowS",
         "com.apple.coregraphics.IBeam",
+        "com.apple.coregraphics.IBeamS",
         "com.apple.coregraphics.IBeamXOR",
         "com.apple.coregraphics.Alias",
         "com.apple.coregraphics.Copy",
@@ -241,7 +243,12 @@ public final class SkyLightCursorBridge: CursorSystemBridge, @unchecked Sendable
             )
         }
 
-        if err == 0 && (identifier == "com.apple.coregraphics.Arrow" || identifier == "com.apple.coregraphics.IBeam") {
+        if err == 0 && (
+            identifier == "com.apple.coregraphics.Arrow"
+            || identifier == "com.apple.coregraphics.ArrowS"
+            || identifier == "com.apple.coregraphics.IBeam"
+            || identifier == "com.apple.coregraphics.IBeamS"
+        ) {
             setDockCursorOverride?(cid, false)
         }
         return err == 0
@@ -286,15 +293,15 @@ public final class SkyLightCursorBridge: CursorSystemBridge, @unchecked Sendable
         }
 
         let pointerReps: [CGImage] = [1, 2].compactMap { scale in
-            let idx = scale - 1
-            guard let data = try? Data(contentsOf: URL(fileURLWithPath: "\(dir)/default-pointer-\(idx).png")),
-                  let raw = Self.decodePNGToSRGBCGImage(data) else {
+            let url = URL(fileURLWithPath: "\(dir)/default-pointer-\(scale - 1).png")
+            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let raw = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
                 return nil
             }
             return Self.buildVerticalSpriteSheet(frames: [raw], framePixelWidth: 28 * scale, framePixelHeight: 40 * scale)
         }
         if !pointerReps.isEmpty {
-            for ident in ["com.apple.coregraphics.Arrow", "com.apple.cursor.0"] {
+            for ident in ["com.apple.coregraphics.Arrow", "com.apple.coregraphics.ArrowS", "com.apple.cursor.0"] {
                 var seed: Int32 = 0
                 _ = ident.withCString { cName in
                     registerWithImages(
@@ -322,7 +329,7 @@ public final class SkyLightCursorBridge: CursorSystemBridge, @unchecked Sendable
             return Self.buildVerticalSpriteSheet(frames: [raw], framePixelWidth: 23 * scale, framePixelHeight: 22 * scale)
         }
         if !ibeamReps.isEmpty {
-            for ident in ["com.apple.coregraphics.IBeam", "com.apple.cursor.1"] {
+            for ident in ["com.apple.coregraphics.IBeam", "com.apple.coregraphics.IBeamS", "com.apple.cursor.1"] {
                 var seed: Int32 = 0
                 _ = ident.withCString { cName in
                     registerWithImages(

@@ -106,8 +106,11 @@ struct ThemeManagerTests {
 
         try manager.apply(theme: theme, scale: 1.5)
         let arrow = try #require(mock.registered["com.apple.coregraphics.Arrow"])
+        let arrowS = try #require(mock.registered["com.apple.coregraphics.ArrowS"])
         #expect(abs(arrow.pointsWide - 42.0) < 0.01) // 28.0 * 1.5
         #expect(abs(arrow.pointsHigh - 42.0) < 0.01)
+        #expect(abs(arrowS.pointsWide - 42.0) < 0.01)
+        #expect(abs(arrowS.pointsHigh - 42.0) < 0.01)
     }
 
     @Test("Live SkyLightCursorBridge resolves dynamic symbols and reads native Arrow non-destructively")

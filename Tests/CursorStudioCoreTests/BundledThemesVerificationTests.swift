@@ -23,10 +23,12 @@ struct BundledThemesVerificationTests {
 
         let requiredIdentifiers = [
             "com.apple.coregraphics.Arrow",
+            "com.apple.coregraphics.ArrowS",
             "com.apple.cursor.13", // Hover PointingHand
             "com.apple.cursor.12", // Drag OpenHand
             "com.apple.cursor.11", // Drag ClosedHand
             "com.apple.coregraphics.IBeam",
+            "com.apple.coregraphics.IBeamS",
             "com.apple.cursor.3",  // NotAllowed / Forbidden
             "com.apple.cursor.19", // Resize W-E
             "com.apple.cursor.23", // Resize N-S

@@ -106,14 +106,24 @@ public final class ThemeManager: ObservableObject {
                 succeededCount += 1
             }
         }
-        // Also mirror Arrow & IBeam onto com.apple.cursor.0 / com.apple.cursor.1 for macOS 26/27 compatibility
+        // Mirror legacy Arrow & IBeam onto macOS 26/27 ArrowS/IBeamS and cursor.0/cursor.1 synonyms
         if let arrowDef = theme.cursors["com.apple.coregraphics.Arrow"] {
-            let scaledArrow = CapeThemeCodec.scaled(arrowDef, scale: effectiveScale)
-            _ = bridge.registerCursor(identifier: "com.apple.cursor.0", definition: scaledArrow)
+            let resampled = CapeThemeCodec.resampleFramesIfNeeded(arrowDef, maxFrames: 24)
+            let scaledArrow = CapeThemeCodec.scaled(resampled, scale: effectiveScale)
+            for syn in ["com.apple.coregraphics.ArrowS", "com.apple.cursor.0"] where theme.cursors[syn] == nil {
+                if bridge.registerCursor(identifier: syn, definition: scaledArrow) {
+                    succeededCount += 1
+                }
+            }
         }
         if let ibeamDef = theme.cursors["com.apple.coregraphics.IBeam"] {
-            let scaledIBeam = CapeThemeCodec.scaled(ibeamDef, scale: effectiveScale)
-            _ = bridge.registerCursor(identifier: "com.apple.cursor.1", definition: scaledIBeam)
+            let resampled = CapeThemeCodec.resampleFramesIfNeeded(ibeamDef, maxFrames: 24)
+            let scaledIBeam = CapeThemeCodec.scaled(resampled, scale: effectiveScale)
+            for syn in ["com.apple.coregraphics.IBeamS", "com.apple.cursor.1"] where theme.cursors[syn] == nil {
+                if bridge.registerCursor(identifier: syn, definition: scaledIBeam) {
+                    succeededCount += 1
+                }
+            }
         }
 
         guard succeededCount > 0 else {

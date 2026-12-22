@@ -5,14 +5,15 @@ import Foundation
 
 @MainActor
 final class CursorOverlayWindowController {
-    private let windowSize: CGFloat = 380.0
+    private let baseWindowSize: CGFloat = 380.0
+    private let maxWindowDimension: CGFloat = 1400.0
     private let window: NSWindow
     private let canvasView: OverlayCanvasNSView
     private var displayTimer: Timer?
     private var tickProvider: (() -> Void)?
 
     init() {
-        let frame = NSRect(x: 0, y: 0, width: windowSize, height: windowSize)
+        let frame = NSRect(x: 0, y: 0, width: baseWindowSize, height: baseWindowSize)
         canvasView = OverlayCanvasNSView(frame: frame)
 
         window = NSWindow(
@@ -45,6 +46,7 @@ final class CursorOverlayWindowController {
     func render(
         snapshot: OverlayRenderSnapshot,
         configuration: OverlayConfiguration,
+        now: TimeInterval,
         magnifierImage: CGImage?
     ) {
         let shouldShowSomething = configuration.isOverlayEnabled && (
@@ -65,11 +67,11 @@ final class CursorOverlayWindowController {
             return
         }
 
-        let origin = CGPoint(
-            x: snapshot.cursorLocation.x - windowSize * 0.5,
-            y: snapshot.cursorLocation.y - windowSize * 0.5
-        )
-        window.setFrameOrigin(origin)
+        let targetFrame = computeRequiredWindowFrame(snapshot: snapshot, configuration: configuration)
+        if window.frame != targetFrame {
+            window.setFrame(targetFrame, display: false)
+            canvasView.frame = NSRect(origin: .zero, size: targetFrame.size)
+        }
         if !window.isVisible {
             window.orderFrontRegardless()
         }
@@ -77,8 +79,8 @@ final class CursorOverlayWindowController {
         canvasView.update(
             snapshot: snapshot,
             configuration: configuration,
-            windowOrigin: origin,
-            now: ProcessInfo.processInfo.systemUptime,
+            windowOrigin: targetFrame.origin,
+            now: now,
             magnifierImage: magnifierImage
         )
 
@@ -92,6 +94,44 @@ final class CursorOverlayWindowController {
     func shutdown() {
         stopTimer()
         window.orderOut(nil)
+    }
+
+    private func computeRequiredWindowFrame(
+        snapshot: OverlayRenderSnapshot,
+        configuration: OverlayConfiguration
+    ) -> NSRect {
+        let haloExtent = CGFloat(configuration.haloRadius * snapshot.pressScale * snapshot.attentionScale * 1.25 + 32.0)
+        let rippleExtent = snapshot.activeRipples.isEmpty ? 0.0 : CGFloat(configuration.haloRadius * 2.5 + 24.0)
+        let magnifierExtent = snapshot.isMagnifierVisible ? CGFloat(configuration.magnifierRadius + 28.0) : 0.0
+        let coreHalf = max(baseWindowSize * 0.5, haloExtent, rippleExtent, magnifierExtent)
+
+        var minX = snapshot.cursorLocation.x - coreHalf
+        var maxX = snapshot.cursorLocation.x + coreHalf
+        var minY = snapshot.cursorLocation.y - coreHalf
+        var maxY = snapshot.cursorLocation.y + coreHalf
+
+        if !snapshot.trailPoints.isEmpty {
+            let trailPad: CGFloat = 22.0
+            for pt in snapshot.trailPoints {
+                minX = min(minX, pt.location.x - trailPad)
+                maxX = max(maxX, pt.location.x + trailPad)
+                minY = min(minY, pt.location.y - trailPad)
+                maxY = max(maxY, pt.location.y + trailPad)
+            }
+        }
+
+        let width = min(maxX - minX, maxWindowDimension)
+        let height = min(maxY - minY, maxWindowDimension)
+        // Ensure cursor remains inside clamped bounds
+        let clampedMinX = min(max(minX, snapshot.cursorLocation.x - width + coreHalf), snapshot.cursorLocation.x - coreHalf)
+        let clampedMinY = min(max(minY, snapshot.cursorLocation.y - height + coreHalf), snapshot.cursorLocation.y - coreHalf)
+
+        return NSRect(
+            x: floor(clampedMinX),
+            y: floor(clampedMinY),
+            width: ceil(width),
+            height: ceil(height)
+        )
     }
 
     private func startTimerIfNeeded() {
@@ -144,7 +184,10 @@ final class OverlayCanvasNSView: NSView {
         }
 
         ctx.clear(bounds)
-        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let center = CGPoint(
+            x: snap.cursorLocation.x - windowOrigin.x,
+            y: snap.cursorLocation.y - windowOrigin.y
+        )
 
         // 1. Drag Trail
         if snap.trailPoints.count >= 2 {
@@ -218,7 +261,6 @@ final class OverlayCanvasNSView: NSView {
         ctx.saveGState()
         defer { ctx.restoreGState() }
 
-        // Soft fill
         if configuration.haloFillOpacity > 0.005 {
             ctx.addPath(path)
             ctx.setFillColor(
@@ -230,7 +272,6 @@ final class OverlayCanvasNSView: NSView {
             ctx.fillPath()
         }
 
-        // Glow + Crisp border
         if configuration.glowIntensity > 0.01 {
             ctx.setShadow(
                 offset: .zero,
@@ -261,15 +302,13 @@ final class OverlayCanvasNSView: NSView {
         ctx.saveGState()
         defer { ctx.restoreGState() }
 
-        // Outer drop shadow ring
         ctx.saveGState()
         ctx.setShadow(offset: CGSize(width: 0, height: -4), blur: 16, color: NSColor.black.withAlphaComponent(0.45).cgColor)
         ctx.addPath(lensPath)
-        ctx.setFillColor(NSColor(calibratedWhite: 0.12, alpha: 0.92).cgColor)
+        ctx.setFillColor(NSColor(srgbRed: 0.12, green: 0.12, blue: 0.14, alpha: 0.92).cgColor)
         ctx.fillPath()
         ctx.restoreGState()
 
-        // Clipped magnified content
         ctx.saveGState()
         ctx.addPath(lensPath)
         ctx.clip()
@@ -279,7 +318,6 @@ final class OverlayCanvasNSView: NSView {
             ctx.draw(image, in: lensRect)
         }
 
-        // Subtle center crosshair
         ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.45).cgColor)
         ctx.setLineWidth(1.0)
         ctx.beginPath()
@@ -290,7 +328,6 @@ final class OverlayCanvasNSView: NSView {
         ctx.strokePath()
         ctx.restoreGState()
 
-        // Double rim border
         ctx.addPath(lensPath)
         ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.92).cgColor)
         ctx.setLineWidth(3.0)

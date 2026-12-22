@@ -284,16 +284,38 @@ struct CursorPreviewCell: View {
     }
 }
 
+@MainActor
+private enum DecodedCursorFrameCache {
+    private static var cache: [Int: [NSImage]] = [:]
+
+    static func images(for definition: CapeCursorDefinition) -> [NSImage] {
+        var hasher = Hasher()
+        hasher.combine(definition.representations.count)
+        if let first = definition.representations.first {
+            hasher.combine(first.count)
+            hasher.combine(first.prefix(64))
+        }
+        if let last = definition.representations.last {
+            hasher.combine(last.prefix(32))
+        }
+        let key = hasher.finalize()
+        if let cached = cache[key] {
+            return cached
+        }
+        let decoded = definition.representations.compactMap { NSImage(data: $0) }
+        if cache.count > 512 {
+            cache.removeAll(keepingCapacity: true)
+        }
+        cache[key] = decoded
+        return decoded
+    }
+}
+
 struct AnimatedCursorFrameView: View {
     let definition: CapeCursorDefinition
-    private let decodedFrames: [NSImage]
-
-    init(definition: CapeCursorDefinition) {
-        self.definition = definition
-        self.decodedFrames = definition.representations.compactMap { NSImage(data: $0) }
-    }
 
     var body: some View {
+        let decodedFrames = DecodedCursorFrameCache.images(for: definition)
         if decodedFrames.count <= 1 {
             if let first = decodedFrames.first {
                 Image(nsImage: first)

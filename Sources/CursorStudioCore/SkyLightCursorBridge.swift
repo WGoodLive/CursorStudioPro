@@ -208,12 +208,13 @@ public final class SkyLightCursorBridge: CursorSystemBridge, @unchecked Sendable
         for cursorID: Int32 in 0..<45 {
             _ = coreCursorSet(cid, cursorID)
         }
+        _ = coreCursorSet(cid, 0)
         return err == 0
     }
 
     private static func encodeCGImageToPNG(_ image: CGImage) -> Data? {
-        let mutableData = CFDataCreateMutable(kCFAllocatorDefault, 0)!
-        guard let dest = CGImageDestinationCreateWithData(
+        guard let mutableData = CFDataCreateMutable(kCFAllocatorDefault, 0),
+              let dest = CGImageDestinationCreateWithData(
             mutableData,
             UTType.png.identifier as CFString,
             1,

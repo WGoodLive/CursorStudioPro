@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "CursorStudioPro",
     platforms: [
-        .macOS(.v15)
+        .macOS("15.2")
     ],
     products: [
         .library(name: "CursorStudioCore", targets: ["CursorStudioCore"]),

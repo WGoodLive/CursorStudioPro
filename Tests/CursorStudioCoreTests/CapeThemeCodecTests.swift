@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import CursorStudioCore
@@ -139,5 +140,85 @@ struct CapeThemeCodecTests {
         #expect(waitDef.frameCount == 24) // Resampled from 36 -> 24!
         #expect(abs(waitDef.hotSpotX - 14.0) < 0.01) // 32/64 * 28.0 = 14.0
         #expect(abs(waitDef.hotSpotY - 14.0) < 0.01)
+    }
+
+    @Test("Decodes original Mousecape multi-DPI static and vertical sprite-sheet animated .cape plist")
+    func decodesOriginalMousecapeMultiDPIAndVerticalSpriteSheetFormat() throws {
+        // 1x (16x16) and 2x (32x32) static arrow representations -> should pick highest resolution (32x32) with frameCount == 1
+        let png16 = Self.makeSolidPNG(width: 16, height: 16, r: 10, g: 20, b: 30)
+        let png32 = Self.makeSolidPNG(width: 32, height: 32, r: 200, g: 100, b: 50)
+
+        // 4-frame vertical sprite sheet: 20px wide x 80px tall (each frame 20x20)
+        let verticalStrip = Self.makeVerticalStripPNG(frameWidth: 20, frameHeight: 20, frameRedValues: [40, 90, 140, 220])
+
+        let legacyMousecapePlist: [String: Any] = [
+            "CapeName": "Classic Mousecape Pack",
+            "Identifier": "com.alexzielenski.test.classic",
+            "Author": "Alex",
+            "CapeVersion": 1.0,
+            "HiDPI": true,
+            "Cursors": [
+                "com.apple.coregraphics.Arrow": [
+                    "FrameCount": 1,
+                    "FrameDuration": 0.0,
+                    "HotSpotX": 4.0,
+                    "HotSpotY": 4.0,
+                    "PointsWide": 16.0,
+                    "PointsHigh": 16.0,
+                    "Representations": [png16, png32]
+                ],
+                "com.apple.coregraphics.Wait": [
+                    "FrameCount": 4,
+                    "FrameDuration": 0.05,
+                    "HotSpotX": 10.0,
+                    "HotSpotY": 10.0,
+                    "PointsWide": 20.0,
+                    "PointsHigh": 20.0,
+                    "Representations": [verticalStrip]
+                ]
+            ]
+        ]
+
+        let plistData = try PropertyListSerialization.data(fromPropertyList: legacyMousecapePlist, format: .binary, options: 0)
+        let theme = try CapeThemeCodec.decode(plistData: plistData)
+
+        let arrow = try #require(theme.cursors["com.apple.coregraphics.Arrow"])
+        #expect(arrow.frameCount == 1)
+        #expect(arrow.representations.count == 1)
+        let arrowRep = try #require(NSBitmapImageRep(data: arrow.representations[0]))
+        #expect(arrowRep.pixelsWide == 32)
+
+        let wait = try #require(theme.cursors["com.apple.coregraphics.Wait"])
+        #expect(wait.frameCount == 4)
+        #expect(wait.representations.count == 4)
+        for (idx, expectedRed) in [40, 90, 140, 220].enumerated() {
+            let rep = try #require(NSBitmapImageRep(data: wait.representations[idx]))
+            #expect(rep.pixelsWide == 20)
+            #expect(rep.pixelsHigh == 20)
+            var px = [Int](repeating: 0, count: 4)
+            rep.getPixel(&px, atX: 10, y: 10)
+            #expect(px[0] == expectedRed)
+        }
+    }
+
+    private static func makeSolidPNG(width: Int, height: Int, r: UInt8, g: UInt8, b: UInt8) -> Data {
+        let word: UInt32 = 0xFF00_0000 | (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
+        let xcur = XcursorParserTests.makeSyntheticXcursor(chunks: [
+            (subtype: UInt32(width), width: UInt32(width), height: UInt32(height), xhot: 0, yhot: 0, delay: 0, pixels: [UInt32](repeating: word, count: width * height))
+        ])
+        return try! XcursorParser.parse(data: xcur).frames[0].pngData
+    }
+
+    private static func makeVerticalStripPNG(frameWidth: Int, frameHeight: Int, frameRedValues: [UInt8]) -> Data {
+        var pixels: [UInt32] = []
+        for red in frameRedValues {
+            let word: UInt32 = 0xFF00_0000 | (UInt32(red) << 16)
+            pixels.append(contentsOf: [UInt32](repeating: word, count: frameWidth * frameHeight))
+        }
+        let totalH = frameHeight * frameRedValues.count
+        let xcur = XcursorParserTests.makeSyntheticXcursor(chunks: [
+            (subtype: UInt32(frameWidth), width: UInt32(frameWidth), height: UInt32(totalH), xhot: 0, yhot: 0, delay: 0, pixels: pixels)
+        ])
+        return try! XcursorParser.parse(data: xcur).frames[0].pngData
     }
 }

@@ -121,9 +121,14 @@ public enum XcursorParser {
         let matchingEntries = imageEntries.filter { $0.subtype == chosenSize }
         var frames: [XcursorFrame] = []
         frames.reserveCapacity(matchingEntries.count)
+        var chunkCache: [Int: XcursorFrame] = [:]
 
         for entry in matchingEntries {
             let pos = entry.position
+            if let cached = chunkCache[pos] {
+                frames.append(cached)
+                continue
+            }
             guard pos >= 0, pos + 36 <= data.count else {
                 throw XcursorParseError.truncatedChunk
             }
@@ -160,17 +165,17 @@ public enum XcursorParser {
             let clampedHotX = min(max(Int(xhot), 0), Int(width) - 1)
             let clampedHotY = min(max(Int(yhot), 0), Int(height) - 1)
 
-            frames.append(
-                XcursorFrame(
-                    nominalSize: chosenSize,
-                    width: Int(width),
-                    height: Int(height),
-                    hotSpotX: clampedHotX,
-                    hotSpotY: clampedHotY,
-                    delayMs: delay,
-                    pngData: pngData
-                )
+            let frame = XcursorFrame(
+                nominalSize: chosenSize,
+                width: Int(width),
+                height: Int(height),
+                hotSpotX: clampedHotX,
+                hotSpotY: clampedHotY,
+                delayMs: delay,
+                pngData: pngData
             )
+            chunkCache[pos] = frame
+            frames.append(frame)
         }
 
         return ParsedXcursor(frames: frames, nominalSize: chosenSize)
@@ -219,8 +224,8 @@ public enum XcursorParser {
             throw XcursorParseError.imageEncodingFailed
         }
 
-        let mutableData = CFDataCreateMutable(kCFAllocatorDefault, 0)!
-        guard let destination = CGImageDestinationCreateWithData(
+        guard let mutableData = CFDataCreateMutable(kCFAllocatorDefault, 0),
+              let destination = CGImageDestinationCreateWithData(
             mutableData,
             UTType.png.identifier as CFString,
             1,

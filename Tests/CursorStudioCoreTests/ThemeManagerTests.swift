@@ -122,6 +122,37 @@ struct ThemeManagerTests {
         #expect(!arrow.representations.isEmpty)
     }
 
+    @Test("Refuses to apply theme if native cursor backup fails or existing backup file is corrupted")
+    @MainActor
+    func refusesToApplyWhenNativeBackupCannotBeCapturedOrIsCorrupted() throws {
+        let storageDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tm-guard-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: storageDir) }
+
+        // Case 1: Bridge returns nil for all native cursors -> must throw backupCreationFailed, NOT apply!
+        let emptyBridge = MockCursorBridge()
+        emptyBridge.registered.removeAll()
+        let manager1 = ThemeManager(bridge: emptyBridge, storageDirectory: storageDir)
+        let theme = Self.sampleTheme(id: "theme.guard", name: "Guard", markerByte: 0x77)
+
+        #expect(throws: ThemeManagerError.backupCreationFailed) {
+            try manager1.apply(theme: theme)
+        }
+        #expect(emptyBridge.registerHistory.isEmpty)
+
+        // Case 2: Corrupted backup file already exists on disk -> must throw corruptedSystemBackup, NEVER overwrite it!
+        let corruptBytes = Data("not-a-valid-plist".utf8)
+        try corruptBytes.write(to: manager1.backupFileURL)
+        let healthyBridge = MockCursorBridge()
+        let manager2 = ThemeManager(bridge: healthyBridge, storageDirectory: storageDir)
+
+        #expect(throws: ThemeManagerError.corruptedSystemBackup) {
+            try manager2.apply(theme: theme)
+        }
+        #expect(try Data(contentsOf: manager2.backupFileURL) == corruptBytes)
+    }
+
     private static func sampleTheme(id: String, name: String, markerByte: UInt8) -> CapeTheme {
         let rawXcur = XcursorParserTests.makeSyntheticXcursor(chunks: [
             (subtype: 32, width: 2, height: 2, xhot: 0, yhot: 0, delay: 0, pixels: [UInt32](repeating: 0xFF000000 | UInt32(markerByte), count: 4))

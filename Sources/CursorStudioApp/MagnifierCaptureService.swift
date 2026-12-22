@@ -6,6 +6,7 @@ import ScreenCaptureKit
 @MainActor
 final class MagnifierCaptureService {
     private var isCapturing = false
+    private var captureGeneration: UInt64 = 0
     private(set) var latestImage: CGImage?
 
     var hasScreenCapturePermission: Bool {
@@ -17,9 +18,14 @@ final class MagnifierCaptureService {
         CGRequestScreenCaptureAccess()
     }
 
-    func captureAround(appKitScreenPoint: CGPoint, sourceDiameterPoints: CGFloat, onCaptured: @escaping @MainActor (CGImage) -> Void) {
+    func captureAround(
+        appKitScreenPoint: CGPoint,
+        sourceDiameterPoints: CGFloat,
+        onCaptured: @escaping @MainActor (CGImage) -> Void
+    ) {
         guard !isCapturing, hasScreenCapturePermission else { return }
-        guard let primaryHeight = NSScreen.screens.first?.frame.height else { return }
+        let primaryScreen = NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.screens.first
+        guard let primaryHeight = primaryScreen?.frame.height else { return }
 
         // Convert AppKit bottom-left global coordinates to Quartz top-left global coordinates
         let quartzX = appKitScreenPoint.x
@@ -32,20 +38,20 @@ final class MagnifierCaptureService {
             height: half * 2.0
         )
 
+        let expectedGeneration = captureGeneration
         isCapturing = true
-        Task {
-            defer { Task { @MainActor in self.isCapturing = false } }
-            if #available(macOS 15.2, *),
-               let image = try? await SCScreenshotManager.captureImage(in: captureRect) {
-                await MainActor.run {
-                    self.latestImage = image
-                    onCaptured(image)
-                }
+        Task { @MainActor in
+            defer { self.isCapturing = false }
+            if let image = try? await SCScreenshotManager.captureImage(in: captureRect),
+               self.captureGeneration == expectedGeneration {
+                self.latestImage = image
+                onCaptured(image)
             }
         }
     }
 
     func clear() {
+        captureGeneration &+= 1
         latestImage = nil
     }
 }

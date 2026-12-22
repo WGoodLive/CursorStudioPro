@@ -1,4 +1,7 @@
+import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 public enum CapeThemeError: Error, Equatable, Sendable {
     case invalidPlistFormat
@@ -35,21 +38,27 @@ public enum CapeThemeCodec {
                 continue
             }
 
-            let frameCount = (dict["FrameCount"] as? NSNumber)?.intValue ?? reps.count
+            let declaredFrameCount = max(1, (dict["FrameCount"] as? NSNumber)?.intValue ?? reps.count)
             let frameDuration = (dict["FrameDuration"] as? NSNumber)?.doubleValue ?? 0.0
             let hotSpotX = (dict["HotSpotX"] as? NSNumber)?.doubleValue ?? 0.0
             let hotSpotY = (dict["HotSpotY"] as? NSNumber)?.doubleValue ?? 0.0
             let pointsWide = (dict["PointsWide"] as? NSNumber)?.doubleValue ?? 24.0
             let pointsHigh = (dict["PointsHigh"] as? NSNumber)?.doubleValue ?? 24.0
 
+            let normalizedFrames = normalizeRepresentations(
+                reps: reps,
+                declaredFrameCount: declaredFrameCount
+            )
+            guard !normalizedFrames.isEmpty else { continue }
+
             parsedCursors[cursorID] = CapeCursorDefinition(
-                frameCount: max(1, frameCount),
+                frameCount: normalizedFrames.count,
                 frameDuration: max(0.0, frameDuration),
                 hotSpotX: hotSpotX,
                 hotSpotY: hotSpotY,
                 pointsWide: max(1.0, pointsWide),
                 pointsHigh: max(1.0, pointsHigh),
-                representations: reps
+                representations: normalizedFrames
             )
         }
 
@@ -126,8 +135,7 @@ public enum CapeThemeCodec {
             selected.append(definition.representations[sourceIndex])
         }
 
-        let effectiveCount = Double(max(definition.frameCount, originalCount))
-        let totalPeriod = effectiveCount * definition.frameDuration
+        let totalPeriod = Double(originalCount) * definition.frameDuration
         let adjustedDuration = totalPeriod > 0 ? (totalPeriod / Double(safeMax)) : definition.frameDuration
 
         return CapeCursorDefinition(
@@ -196,6 +204,10 @@ public enum CapeThemeCodec {
         for role in CursorRole.allCases {
             for alias in role.xcursorAliases {
                 guard let fileURL = filesByLowerName[alias.lowercased()],
+                      let fileAttrs = try? fm.attributesOfItem(atPath: fileURL.resolvingSymlinksInPath().path),
+                      let fileSize = (fileAttrs[.size] as? NSNumber)?.intValue,
+                      fileSize > 0,
+                      fileSize <= 32 * 1024 * 1024,
                       let rawData = try? Data(contentsOf: fileURL),
                       let parsed = try? XcursorParser.parse(data: rawData, preferredSize: 64),
                       let first = parsed.frames.first else {
@@ -237,7 +249,6 @@ public enum CapeThemeCodec {
             throw CapeThemeError.noSupportedCursorsFound
         }
 
-        // Resolve fallback roles for any optional slots absent from the source theme.
         var resolvedCursors: [String: CapeCursorDefinition] = [:]
         for role in CursorRole.allCases {
             var candidate: CursorRole? = role
@@ -267,5 +278,99 @@ public enum CapeThemeCodec {
             hiDPI: true,
             cursors: resolvedCursors
         )
+    }
+
+    // MARK: - Mousecape Multi-DPI & Vertical Sprite-Sheet Normalization
+
+    private static func normalizeRepresentations(
+        reps: [Data],
+        declaredFrameCount: Int
+    ) -> [Data] {
+        guard !reps.isEmpty else { return [] }
+
+        // Static cursor (FrameCount == 1): if Mousecape stored [1x, 2x, ...], keep highest pixel resolution
+        if declaredFrameCount <= 1 {
+            if reps.count == 1 { return reps }
+            var bestData = reps[0]
+            var bestArea = 0
+            for data in reps {
+                if let cg = decodeCGImage(data) {
+                    let area = cg.width * cg.height
+                    if area > bestArea {
+                        bestArea = area
+                        bestData = encodePNG(cg) ?? data
+                    }
+                }
+            }
+            return [bestData]
+        }
+
+        // Animated cursor (FrameCount > 1):
+        // Case A: CursorStudio per-frame array (reps.count == declaredFrameCount and images aren't vertical strips)
+        if reps.count == declaredFrameCount {
+            if let firstCG = decodeCGImage(reps[0]) {
+                let looksLikeVerticalStrip = firstCG.height >= firstCG.width * declaredFrameCount
+                if !looksLikeVerticalStrip {
+                    return reps
+                }
+            } else {
+                return reps
+            }
+        }
+
+        // Case B: Original Mousecape vertical sprite sheet (1 tall strip per DPI variant)
+        var bestStrip: CGImage?
+        var bestWidth = 0
+        for data in reps {
+            if let cg = decodeCGImage(data), cg.width > bestWidth {
+                bestWidth = cg.width
+                bestStrip = cg
+            }
+        }
+
+        guard let strip = bestStrip,
+              strip.height >= declaredFrameCount else {
+            return reps
+        }
+
+        let frameHeight = strip.height / declaredFrameCount
+        guard frameHeight >= 1 else { return reps }
+
+        var slicedFrames: [Data] = []
+        slicedFrames.reserveCapacity(declaredFrameCount)
+        for frameIdx in 0..<declaredFrameCount {
+            let cropRect = CGRect(
+                x: 0,
+                y: frameIdx * frameHeight,
+                width: strip.width,
+                height: frameHeight
+            )
+            if let cropped = strip.cropping(to: cropRect),
+               let png = encodePNG(cropped) {
+                slicedFrames.append(png)
+            }
+        }
+
+        return slicedFrames.isEmpty ? reps : slicedFrames
+    }
+
+    private static func decodeCGImage(_ data: Data) -> CGImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(src, 0, nil)
+    }
+
+    private static func encodePNG(_ image: CGImage) -> Data? {
+        guard let mutable = CFDataCreateMutable(kCFAllocatorDefault, 0),
+              let dest = CGImageDestinationCreateWithData(
+                mutable,
+                UTType.png.identifier as CFString,
+                1,
+                nil
+              ) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, image, nil)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return mutable as Data
     }
 }

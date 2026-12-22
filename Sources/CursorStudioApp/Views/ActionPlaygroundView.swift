@@ -259,7 +259,7 @@ private struct DraggableHandTestCard: View {
                 onDragDelta: { dx, dy in
                     vm.dragOffset = CGSize(
                         width: min(max(vm.dragOffset.width + dx, -36), 36),
-                        height: min(max(vm.dragOffset.height - dy, -28), 28)
+                        height: min(max(vm.dragOffset.height + dy, -28), 28)
                     )
                 },
                 onDragEnd: {
@@ -305,22 +305,31 @@ final class DragHandNSView: NSView {
         addCursorRect(bounds, cursor: isPressing ? .closedHand : .openHand)
     }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil && isPressing {
+            isPressing = false
+            NSCursor.arrow.set()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     override func mouseDown(with event: NSEvent) {
         isPressing = true
-        NSCursor.closedHand.push()
         window?.invalidateCursorRects(for: self)
+        NSCursor.closedHand.set()
         onDragStart?()
     }
 
     override func mouseDragged(with event: NSEvent) {
+        NSCursor.closedHand.set()
         onDragDelta?(event.deltaX, event.deltaY)
     }
 
     override func mouseUp(with event: NSEvent) {
         if isPressing {
             isPressing = false
-            NSCursor.pop()
             window?.invalidateCursorRects(for: self)
+            NSCursor.openHand.set()
             onDragEnd?()
         }
     }

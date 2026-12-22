@@ -3,6 +3,8 @@ import Foundation
 
 public enum ThemeManagerError: Error, Equatable, Sendable {
     case bridgeUnavailable
+    case backupCreationFailed
+    case corruptedSystemBackup
     case registrationFailed(String)
     case unsupportedImportFormat
     case archiveExtractionFailed
@@ -23,6 +25,7 @@ public final class ThemeManager: ObservableObject {
 
     public let bridge: any CursorSystemBridge
     public let storageDirectory: URL
+    private var cachedBackupTheme: CapeTheme?
 
     public init(bridge: any CursorSystemBridge, storageDirectory: URL) {
         self.bridge = bridge
@@ -105,6 +108,8 @@ public final class ThemeManager: ObservableObject {
         }
 
         guard succeededCount > 0 else {
+            appliedThemeID = nil
+            savePersistedState()
             throw ThemeManagerError.registrationFailed(theme.name)
         }
 
@@ -126,37 +131,13 @@ public final class ThemeManager: ObservableObject {
     }
 
     public func importTheme(from sourceURL: URL) throws -> CapeTheme {
-        let fm = FileManager.default
-        try fm.createDirectory(at: userThemesDirectory, withIntermediateDirectories: true)
+        let importedTheme = try Self.parseExternalThemeSource(at: sourceURL)
+        try persistImportedTheme(importedTheme)
+        return importedTheme
+    }
 
-        let ext = sourceURL.pathExtension.lowercased()
-        var isDir: ObjCBool = false
-        let exists = fm.fileExists(atPath: sourceURL.path, isDirectory: &isDir)
-        guard exists else {
-            throw ThemeManagerError.unsupportedImportFormat
-        }
-
-        let importedTheme: CapeTheme
-        if !isDir.boolValue && ext == "cape" {
-            let raw = try Data(contentsOf: sourceURL)
-            importedTheme = try CapeThemeCodec.decode(plistData: raw)
-        } else if isDir.boolValue {
-            importedTheme = try convertExtractedFolder(at: sourceURL)
-        } else if ["xz", "gz", "tgz", "bz2", "tar", "zip"].contains(ext) {
-            let tempExtract = fm.temporaryDirectory
-                .appendingPathComponent("cursor-import-\(UUID().uuidString)", isDirectory: true)
-            try fm.createDirectory(at: tempExtract, withIntermediateDirectories: true)
-            defer { try? fm.removeItem(at: tempExtract) }
-
-            try extractArchive(at: sourceURL, into: tempExtract)
-            importedTheme = try convertExtractedFolder(
-                at: tempExtract,
-                fallbackName: Self.cleanThemeDisplayName(from: sourceURL)
-            )
-        } else {
-            throw ThemeManagerError.unsupportedImportFormat
-        }
-
+    public func persistImportedTheme(_ importedTheme: CapeTheme) throws {
+        try FileManager.default.createDirectory(at: userThemesDirectory, withIntermediateDirectories: true)
         let encoded = try CapeThemeCodec.encode(theme: importedTheme)
         let slug = importedTheme.id.replacingOccurrences(
             of: "[^A-Za-z0-9._-]",
@@ -171,19 +152,57 @@ public final class ThemeManager: ObservableObject {
         } else {
             themes.append(importedTheme)
         }
-        return importedTheme
+    }
+
+    /// Background-safe parser for `.cape` files, Xcursor directories, or compressed theme archives.
+    public nonisolated static func parseExternalThemeSource(at sourceURL: URL) throws -> CapeTheme {
+        let fm = FileManager.default
+        let ext = sourceURL.pathExtension.lowercased()
+        var isDir: ObjCBool = false
+        let exists = fm.fileExists(atPath: sourceURL.path, isDirectory: &isDir)
+        guard exists else {
+            throw ThemeManagerError.unsupportedImportFormat
+        }
+
+        if !isDir.boolValue && ext == "cape" {
+            let raw = try Data(contentsOf: sourceURL)
+            return try CapeThemeCodec.decode(plistData: raw)
+        } else if isDir.boolValue {
+            return try convertExtractedFolder(at: sourceURL)
+        } else if ["xz", "gz", "tgz", "bz2", "tar", "zip"].contains(ext) {
+            let tempExtract = fm.temporaryDirectory
+                .appendingPathComponent("cursor-import-\(UUID().uuidString)", isDirectory: true)
+            try fm.createDirectory(at: tempExtract, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: tempExtract) }
+
+            try extractArchive(at: sourceURL, into: tempExtract)
+            return try convertExtractedFolder(
+                at: tempExtract,
+                fallbackName: cleanThemeDisplayName(from: sourceURL)
+            )
+        } else {
+            throw ThemeManagerError.unsupportedImportFormat
+        }
     }
 
     // MARK: - Private Helpers
 
     private func ensureSystemBackupExists() throws {
+        if cachedBackupTheme != nil {
+            return
+        }
+
         let fm = FileManager.default
         try fm.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
 
-        if fm.fileExists(atPath: backupFileURL.path),
-           let existingData = try? Data(contentsOf: backupFileURL),
-           (try? CapeThemeCodec.decode(plistData: existingData)) != nil {
-            // Never overwrite an already-persisted native backup!
+        if fm.fileExists(atPath: backupFileURL.path) {
+            // Never overwrite an existing backup file on disk; if corrupted, fail safely!
+            guard let existingData = try? Data(contentsOf: backupFileURL),
+                  let decoded = try? CapeThemeCodec.decode(plistData: existingData),
+                  decoded.cursors["com.apple.coregraphics.Arrow"] != nil else {
+                throw ThemeManagerError.corruptedSystemBackup
+            }
+            cachedBackupTheme = decoded
             return
         }
 
@@ -194,7 +213,10 @@ public final class ThemeManager: ObservableObject {
             }
         }
 
-        guard !nativeCursors.isEmpty else { return }
+        guard !nativeCursors.isEmpty,
+              nativeCursors["com.apple.coregraphics.Arrow"] != nil else {
+            throw ThemeManagerError.backupCreationFailed
+        }
 
         let backupCape = CapeTheme(
             id: "com.cursorstudio.system-default-backup",
@@ -206,21 +228,30 @@ public final class ThemeManager: ObservableObject {
         )
         let plistData = try CapeThemeCodec.encode(theme: backupCape)
         try plistData.write(to: backupFileURL, options: .atomic)
+        cachedBackupTheme = backupCape
     }
 
     private func replaySystemBackupIfPresent() {
-        guard let data = try? Data(contentsOf: backupFileURL),
-              let backupTheme = try? CapeThemeCodec.decode(plistData: data) else {
-            return
+        let backup: CapeTheme?
+        if let cachedBackupTheme {
+            backup = cachedBackupTheme
+        } else if let data = try? Data(contentsOf: backupFileURL),
+                  let decoded = try? CapeThemeCodec.decode(plistData: data) {
+            cachedBackupTheme = decoded
+            backup = decoded
+        } else {
+            backup = nil
         }
+
+        guard let backupTheme = backup else { return }
         for (identifier, def) in backupTheme.cursors {
             _ = bridge.registerCursor(identifier: identifier, definition: def)
         }
     }
 
-    private func convertExtractedFolder(at rootURL: URL, fallbackName: String? = nil) throws -> CapeTheme {
-        let candidateDir = Self.findCursorsRoot(inside: rootURL) ?? rootURL
-        let parsedMeta = Self.parseIndexTheme(in: candidateDir)
+    private nonisolated static func convertExtractedFolder(at rootURL: URL, fallbackName: String? = nil) throws -> CapeTheme {
+        let candidateDir = findCursorsRoot(inside: rootURL) ?? rootURL
+        let parsedMeta = parseIndexTheme(in: candidateDir)
         let displayName = parsedMeta.name ?? fallbackName ?? candidateDir.lastPathComponent
         let cleanSlug = displayName
             .lowercased()
@@ -236,7 +267,7 @@ public final class ThemeManager: ObservableObject {
         )
     }
 
-    private static func findCursorsRoot(inside rootURL: URL) -> URL? {
+    private nonisolated static func findCursorsRoot(inside rootURL: URL) -> URL? {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         let directCursors = rootURL.appendingPathComponent("cursors", isDirectory: true)
@@ -251,15 +282,18 @@ public final class ThemeManager: ObservableObject {
         ) else {
             return nil
         }
-        for case let url as URL in enumerator where url.lastPathComponent == "cursors" {
-            if fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+        for case let url as URL in enumerator {
+            if url.pathComponents.contains("__MACOSX") { continue }
+            if url.lastPathComponent == "cursors",
+               fm.fileExists(atPath: url.path, isDirectory: &isDir),
+               isDir.boolValue {
                 return url.deletingLastPathComponent()
             }
         }
         return nil
     }
 
-    private static func parseIndexTheme(in themeRoot: URL) -> (name: String?, author: String?) {
+    private nonisolated static func parseIndexTheme(in themeRoot: URL) -> (name: String?, author: String?) {
         let indexURL = themeRoot.appendingPathComponent("index.theme")
         guard let text = try? String(contentsOf: indexURL, encoding: .utf8) else {
             return (nil, nil)
@@ -277,7 +311,7 @@ public final class ThemeManager: ObservableObject {
         return (name, comment)
     }
 
-    private static func cleanThemeDisplayName(from archiveURL: URL) -> String {
+    private nonisolated static func cleanThemeDisplayName(from archiveURL: URL) -> String {
         var base = archiveURL.lastPathComponent
         for suffix in [".tar.xz", ".tar.gz", ".tar.bz2", ".tgz", ".zip", ".tar"] {
             if base.lowercased().hasSuffix(suffix) {
@@ -288,7 +322,7 @@ public final class ThemeManager: ObservableObject {
         return base.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
     }
 
-    private func extractArchive(at archiveURL: URL, into destinationURL: URL) throws {
+    private nonisolated static func extractArchive(at archiveURL: URL, into destinationURL: URL) throws {
         let process = Process()
         if archiveURL.pathExtension.lowercased() == "zip" {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")

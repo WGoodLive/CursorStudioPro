@@ -7,12 +7,18 @@ let package = Package(
         .macOS(.v15)
     ],
     products: [
-        .library(name: "CursorStudioCore", targets: ["CursorStudioCore"])
+        .library(name: "CursorStudioCore", targets: ["CursorStudioCore"]),
+        .executable(name: "ThemePackagerCLI", targets: ["ThemePackagerCLI"])
     ],
     targets: [
         .target(
             name: "CursorStudioCore",
             path: "Sources/CursorStudioCore"
+        ),
+        .executableTarget(
+            name: "ThemePackagerCLI",
+            dependencies: ["CursorStudioCore"],
+            path: "Sources/ThemePackagerCLI"
         ),
         .testTarget(
             name: "CursorStudioCoreTests",

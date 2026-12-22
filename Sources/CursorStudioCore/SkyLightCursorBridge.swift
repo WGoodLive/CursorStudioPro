@@ -266,10 +266,10 @@ public final class SkyLightCursorBridge: CursorSystemBridge, @unchecked Sendable
         guard cid != 0 else { return false }
 
         let err = coreCursorUnregisterAll(cid)
-        for cursorID: Int32 in 0..<45 {
+        restoreImmutableSystemPointerAndIBeam(cid: cid)
+        for cursorID: Int32 in 2..<45 {
             _ = coreCursorSet(cid, cursorID)
         }
-        restoreImmutableSystemPointerAndIBeam(cid: cid)
         _ = coreCursorSet(cid, 0)
         return err == 0
     }

@@ -285,11 +285,13 @@ public final class SkyLightCursorBridge: CursorSystemBridge, @unchecked Sendable
             return
         }
 
-        let pointerReps: [CGImage] = (0...1).compactMap { idx in
-            guard let data = try? Data(contentsOf: URL(fileURLWithPath: "\(dir)/default-pointer-\(idx).png")) else {
+        let pointerReps: [CGImage] = [1, 2].compactMap { scale in
+            let idx = scale - 1
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: "\(dir)/default-pointer-\(idx).png")),
+                  let raw = Self.decodePNGToSRGBCGImage(data) else {
                 return nil
             }
-            return Self.decodePNGToSRGBCGImage(data)
+            return Self.buildVerticalSpriteSheet(frames: [raw], framePixelWidth: 28 * scale, framePixelHeight: 40 * scale)
         }
         if !pointerReps.isEmpty {
             for ident in ["com.apple.coregraphics.Arrow", "com.apple.cursor.0"] {
@@ -311,11 +313,13 @@ public final class SkyLightCursorBridge: CursorSystemBridge, @unchecked Sendable
             }
         }
 
-        let ibeamReps: [CGImage] = (0...1).compactMap { idx in
-            guard let data = try? Data(contentsOf: URL(fileURLWithPath: "\(dir)/default-iBeam-\(idx).png")) else {
+        let ibeamReps: [CGImage] = [1, 2].compactMap { scale in
+            let idx = scale - 1
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: "\(dir)/default-iBeam-\(idx).png")),
+                  let raw = Self.decodePNGToSRGBCGImage(data) else {
                 return nil
             }
-            return Self.decodePNGToSRGBCGImage(data)
+            return Self.buildVerticalSpriteSheet(frames: [raw], framePixelWidth: 23 * scale, framePixelHeight: 22 * scale)
         }
         if !ibeamReps.isEmpty {
             for ident in ["com.apple.coregraphics.IBeam", "com.apple.cursor.1"] {

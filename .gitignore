@@ -1,0 +1,7 @@
+.build/
+.swiftpm/
+DerivedData/
+dist/
+.theme_cache/
+.DS_Store
+.superpowers/

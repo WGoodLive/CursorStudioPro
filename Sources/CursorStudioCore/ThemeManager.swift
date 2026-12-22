@@ -1,0 +1,328 @@
+import Combine
+import Foundation
+
+public enum ThemeManagerError: Error, Equatable, Sendable {
+    case bridgeUnavailable
+    case registrationFailed(String)
+    case unsupportedImportFormat
+    case archiveExtractionFailed
+}
+
+private struct PersistedThemeState: Codable {
+    var appliedThemeID: String?
+    var cursorScale: Double
+    var reapplyOnLaunch: Bool
+}
+
+@MainActor
+public final class ThemeManager: ObservableObject {
+    @Published public private(set) var themes: [CapeTheme] = []
+    @Published public private(set) var appliedThemeID: String?
+    @Published public var cursorScale: Double = 1.0
+    @Published public var reapplyOnLaunch: Bool = true
+
+    public let bridge: any CursorSystemBridge
+    public let storageDirectory: URL
+
+    public init(bridge: any CursorSystemBridge, storageDirectory: URL) {
+        self.bridge = bridge
+        self.storageDirectory = storageDirectory
+        loadPersistedState()
+    }
+
+    public var backupFileURL: URL {
+        storageDirectory.appendingPathComponent("SystemCursorBackup.cape")
+    }
+
+    public var userThemesDirectory: URL {
+        storageDirectory.appendingPathComponent("Themes", isDirectory: true)
+    }
+
+    private var stateFileURL: URL {
+        storageDirectory.appendingPathComponent("ActiveThemeState.json")
+    }
+
+    public func loadThemes(bundledDirectory: URL?) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: userThemesDirectory, withIntermediateDirectories: true)
+
+        var loadedByID: [String: CapeTheme] = [:]
+        var orderedIDs: [String] = []
+
+        let directories = [bundledDirectory, userThemesDirectory].compactMap { $0 }
+        for dir in directories where fm.fileExists(atPath: dir.path) {
+            let files = (try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            )) ?? []
+
+            for fileURL in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
+            where fileURL.pathExtension.lowercased() == "cape" {
+                guard let data = try? Data(contentsOf: fileURL),
+                      let theme = try? CapeThemeCodec.decode(plistData: data) else {
+                    continue
+                }
+                if loadedByID[theme.id] == nil {
+                    orderedIDs.append(theme.id)
+                }
+                loadedByID[theme.id] = theme
+            }
+        }
+
+        themes = orderedIDs.compactMap { loadedByID[$0] }
+    }
+
+    public func applySavedThemeIfNeeded() {
+        guard reapplyOnLaunch,
+              let savedID = appliedThemeID,
+              let theme = themes.first(where: { $0.id == savedID }) else {
+            return
+        }
+        try? apply(theme: theme, scale: cursorScale)
+    }
+
+    public func apply(theme: CapeTheme, scale: Double? = nil) throws {
+        guard bridge.isAvailable else {
+            throw ThemeManagerError.bridgeUnavailable
+        }
+
+        try ensureSystemBackupExists()
+
+        let effectiveScale = min(max(scale ?? cursorScale, 0.75), 2.5)
+
+        // Reset previous overrides cleanly so unmapped slots revert to system native pointers.
+        _ = bridge.resetSystemCoreCursors()
+        replaySystemBackupIfPresent()
+
+        var succeededCount = 0
+        for (identifier, rawDefinition) in theme.cursors {
+            let resampled = CapeThemeCodec.resampleFramesIfNeeded(rawDefinition, maxFrames: 24)
+            let scaledDef = CapeThemeCodec.scaled(resampled, scale: effectiveScale)
+            if bridge.registerCursor(identifier: identifier, definition: scaledDef) {
+                succeededCount += 1
+            }
+        }
+
+        guard succeededCount > 0 else {
+            throw ThemeManagerError.registrationFailed(theme.name)
+        }
+
+        cursorScale = effectiveScale
+        appliedThemeID = theme.id
+        savePersistedState()
+    }
+
+    public func restoreSystemDefaults() throws {
+        guard bridge.isAvailable else {
+            throw ThemeManagerError.bridgeUnavailable
+        }
+
+        _ = bridge.resetSystemCoreCursors()
+        replaySystemBackupIfPresent()
+
+        appliedThemeID = nil
+        savePersistedState()
+    }
+
+    public func importTheme(from sourceURL: URL) throws -> CapeTheme {
+        let fm = FileManager.default
+        try fm.createDirectory(at: userThemesDirectory, withIntermediateDirectories: true)
+
+        let ext = sourceURL.pathExtension.lowercased()
+        var isDir: ObjCBool = false
+        let exists = fm.fileExists(atPath: sourceURL.path, isDirectory: &isDir)
+        guard exists else {
+            throw ThemeManagerError.unsupportedImportFormat
+        }
+
+        let importedTheme: CapeTheme
+        if !isDir.boolValue && ext == "cape" {
+            let raw = try Data(contentsOf: sourceURL)
+            importedTheme = try CapeThemeCodec.decode(plistData: raw)
+        } else if isDir.boolValue {
+            importedTheme = try convertExtractedFolder(at: sourceURL)
+        } else if ["xz", "gz", "tgz", "bz2", "tar", "zip"].contains(ext) {
+            let tempExtract = fm.temporaryDirectory
+                .appendingPathComponent("cursor-import-\(UUID().uuidString)", isDirectory: true)
+            try fm.createDirectory(at: tempExtract, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: tempExtract) }
+
+            try extractArchive(at: sourceURL, into: tempExtract)
+            importedTheme = try convertExtractedFolder(
+                at: tempExtract,
+                fallbackName: Self.cleanThemeDisplayName(from: sourceURL)
+            )
+        } else {
+            throw ThemeManagerError.unsupportedImportFormat
+        }
+
+        let encoded = try CapeThemeCodec.encode(theme: importedTheme)
+        let slug = importedTheme.id.replacingOccurrences(
+            of: "[^A-Za-z0-9._-]",
+            with: "-",
+            options: .regularExpression
+        )
+        let targetURL = userThemesDirectory.appendingPathComponent("\(slug).cape")
+        try encoded.write(to: targetURL, options: .atomic)
+
+        if let existingIdx = themes.firstIndex(where: { $0.id == importedTheme.id }) {
+            themes[existingIdx] = importedTheme
+        } else {
+            themes.append(importedTheme)
+        }
+        return importedTheme
+    }
+
+    // MARK: - Private Helpers
+
+    private func ensureSystemBackupExists() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
+
+        if fm.fileExists(atPath: backupFileURL.path),
+           let existingData = try? Data(contentsOf: backupFileURL),
+           (try? CapeThemeCodec.decode(plistData: existingData)) != nil {
+            // Never overwrite an already-persisted native backup!
+            return
+        }
+
+        var nativeCursors: [String: CapeCursorDefinition] = [:]
+        for identifier in SkyLightCursorBridge.coreGraphicsDefaultIdentifiers {
+            if let copied = bridge.copyRegisteredCursor(identifier: identifier) {
+                nativeCursors[identifier] = copied
+            }
+        }
+
+        guard !nativeCursors.isEmpty else { return }
+
+        let backupCape = CapeTheme(
+            id: "com.cursorstudio.system-default-backup",
+            name: "macOS Native System Backup",
+            author: "Apple Inc.",
+            version: 2.0,
+            hiDPI: true,
+            cursors: nativeCursors
+        )
+        let plistData = try CapeThemeCodec.encode(theme: backupCape)
+        try plistData.write(to: backupFileURL, options: .atomic)
+    }
+
+    private func replaySystemBackupIfPresent() {
+        guard let data = try? Data(contentsOf: backupFileURL),
+              let backupTheme = try? CapeThemeCodec.decode(plistData: data) else {
+            return
+        }
+        for (identifier, def) in backupTheme.cursors {
+            _ = bridge.registerCursor(identifier: identifier, definition: def)
+        }
+    }
+
+    private func convertExtractedFolder(at rootURL: URL, fallbackName: String? = nil) throws -> CapeTheme {
+        let candidateDir = Self.findCursorsRoot(inside: rootURL) ?? rootURL
+        let parsedMeta = Self.parseIndexTheme(in: candidateDir)
+        let displayName = parsedMeta.name ?? fallbackName ?? candidateDir.lastPathComponent
+        let cleanSlug = displayName
+            .lowercased()
+            .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let id = "com.cursorstudio.user.\(cleanSlug.isEmpty ? UUID().uuidString : cleanSlug)"
+
+        return try CapeThemeCodec.convertXcursorDirectory(
+            at: candidateDir,
+            id: id,
+            name: displayName,
+            author: parsedMeta.author ?? "Community"
+        )
+    }
+
+    private static func findCursorsRoot(inside rootURL: URL) -> URL? {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        let directCursors = rootURL.appendingPathComponent("cursors", isDirectory: true)
+        if fm.fileExists(atPath: directCursors.path, isDirectory: &isDir), isDir.boolValue {
+            return rootURL
+        }
+
+        guard let enumerator = fm.enumerator(
+            at: rootURL,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+        for case let url as URL in enumerator where url.lastPathComponent == "cursors" {
+            if fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                return url.deletingLastPathComponent()
+            }
+        }
+        return nil
+    }
+
+    private static func parseIndexTheme(in themeRoot: URL) -> (name: String?, author: String?) {
+        let indexURL = themeRoot.appendingPathComponent("index.theme")
+        guard let text = try? String(contentsOf: indexURL, encoding: .utf8) else {
+            return (nil, nil)
+        }
+        var name: String?
+        var comment: String?
+        for line in text.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("Name="), name == nil {
+                name = String(trimmed.dropFirst("Name=".count)).trimmingCharacters(in: .whitespaces)
+            } else if trimmed.hasPrefix("Comment="), comment == nil {
+                comment = String(trimmed.dropFirst("Comment=".count)).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return (name, comment)
+    }
+
+    private static func cleanThemeDisplayName(from archiveURL: URL) -> String {
+        var base = archiveURL.lastPathComponent
+        for suffix in [".tar.xz", ".tar.gz", ".tar.bz2", ".tgz", ".zip", ".tar"] {
+            if base.lowercased().hasSuffix(suffix) {
+                base = String(base.dropLast(suffix.count))
+                break
+            }
+        }
+        return base.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
+    }
+
+    private func extractArchive(at archiveURL: URL, into destinationURL: URL) throws {
+        let process = Process()
+        if archiveURL.pathExtension.lowercased() == "zip" {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            process.arguments = ["-x", "-k", archiveURL.path, destinationURL.path]
+        } else {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+            process.arguments = ["-xf", archiveURL.path, "-C", destinationURL.path]
+        }
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw ThemeManagerError.archiveExtractionFailed
+        }
+    }
+
+    private func loadPersistedState() {
+        guard let data = try? Data(contentsOf: stateFileURL),
+              let state = try? JSONDecoder().decode(PersistedThemeState.self, from: data) else {
+            return
+        }
+        appliedThemeID = state.appliedThemeID
+        cursorScale = min(max(state.cursorScale, 0.75), 2.5)
+        reapplyOnLaunch = state.reapplyOnLaunch
+    }
+
+    public func savePersistedState() {
+        try? FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
+        let state = PersistedThemeState(
+            appliedThemeID: appliedThemeID,
+            cursorScale: cursorScale,
+            reapplyOnLaunch: reapplyOnLaunch
+        )
+        if let data = try? JSONEncoder().encode(state) {
+            try? data.write(to: stateFileURL, options: .atomic)
+        }
+    }
+}

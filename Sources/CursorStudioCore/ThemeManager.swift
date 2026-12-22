@@ -94,8 +94,8 @@ public final class ThemeManager: ObservableObject {
 
         let effectiveScale = min(max(scale ?? cursorScale, 0.75), 2.5)
 
-        // Reset previous overrides cleanly so unmapped slots revert to system native pointers.
-        _ = bridge.resetSystemCoreCursors()
+        // Unlock core cursors without re-locking native vector Arrow/IBeam on macOS 26/27.
+        _ = bridge.unregisterCoreCursors()
         replaySystemBackupIfPresent()
 
         var succeededCount = 0
@@ -105,6 +105,15 @@ public final class ThemeManager: ObservableObject {
             if bridge.registerCursor(identifier: identifier, definition: scaledDef) {
                 succeededCount += 1
             }
+        }
+        // Also mirror Arrow & IBeam onto com.apple.cursor.0 / com.apple.cursor.1 for macOS 26/27 compatibility
+        if let arrowDef = theme.cursors["com.apple.coregraphics.Arrow"] {
+            let scaledArrow = CapeThemeCodec.scaled(arrowDef, scale: effectiveScale)
+            _ = bridge.registerCursor(identifier: "com.apple.cursor.0", definition: scaledArrow)
+        }
+        if let ibeamDef = theme.cursors["com.apple.coregraphics.IBeam"] {
+            let scaledIBeam = CapeThemeCodec.scaled(ibeamDef, scale: effectiveScale)
+            _ = bridge.registerCursor(identifier: "com.apple.cursor.1", definition: scaledIBeam)
         }
 
         guard succeededCount > 0 else {

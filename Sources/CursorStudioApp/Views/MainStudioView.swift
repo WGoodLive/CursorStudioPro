@@ -75,6 +75,16 @@ struct MainStudioView: View {
             }
         }
         .frame(minWidth: 940, minHeight: 640)
+        .onAppear {
+            controller.refreshLaunchAtLoginState()
+        }
+    }
+
+    private var launchAtLoginBinding: Binding<Bool> {
+        Binding(
+            get: { controller.launchAtLoginEnabled },
+            set: { controller.setLaunchAtLogin($0) }
+        )
     }
 
     private var sidebarFooter: some View {
@@ -82,6 +92,17 @@ struct MainStudioView: View {
             Divider()
             Toggle("动效层总开关", isOn: $controller.overlayConfig.isOverlayEnabled)
                 .font(.caption.weight(.semibold))
+            Toggle("开机自动启动", isOn: launchAtLoginBinding)
+                .font(.caption.weight(.semibold))
+            if controller.launchAtLoginRequiresApproval {
+                Button {
+                    controller.openLoginItemsSettings()
+                } label: {
+                    Label("前往系统设置允许自启", systemImage: "gearshape")
+                        .frame(maxWidth: .infinity)
+                }
+                .controlSize(.small)
+            }
             Button {
                 controller.restoreNativeCursors()
             } label: {
@@ -137,6 +158,20 @@ struct MenuBarControlView: View {
 
             Divider()
 
+            Toggle(
+                "开机自动启动",
+                isOn: Binding(
+                    get: { controller.launchAtLoginEnabled },
+                    set: { controller.setLaunchAtLogin($0) }
+                )
+            )
+
+            if controller.launchAtLoginRequiresApproval {
+                Button("前往系统设置允许自启…") {
+                    controller.openLoginItemsSettings()
+                }
+            }
+
             Button("打开主控面板…") {
                 openWindow(id: "studio")
                 NSApp.activate(ignoringOtherApps: true)
@@ -147,5 +182,8 @@ struct MenuBarControlView: View {
             }
         }
         .padding(4)
+        .onAppear {
+            controller.refreshLaunchAtLoginState()
+        }
     }
 }

@@ -7,6 +7,7 @@ import Foundation
 final class AppController: ObservableObject {
     let themeManager: ThemeManager
     let magnifierService = MagnifierCaptureService()
+    private let launchAtLoginService = LaunchAtLoginService()
 
     @Published var overlayConfig: OverlayConfiguration {
         didSet {
@@ -29,6 +30,8 @@ final class AppController: ObservableObject {
     @Published var statusBanner: String?
     @Published var isErrorBanner: Bool = false
     @Published var hasScreenCaptureAccess: Bool = false
+    @Published var launchAtLoginEnabled: Bool = false
+    @Published var launchAtLoginRequiresApproval: Bool = false
     @Published var selectedTab: StudioTab = .themes
     @Published var inspectedTheme: CapeTheme?
     @Published var isDropTargeted: Bool = false
@@ -58,6 +61,8 @@ final class AppController: ObservableObject {
         self.overlayEngine = OverlayStateEngine(configuration: savedConfig)
         self.themeManager = ThemeManager(bridge: SkyLightCursorBridge(), storageDirectory: dir)
         self.hasScreenCaptureAccess = hasCapturePerm
+        self.launchAtLoginEnabled = launchAtLoginService.isEnabled
+        self.launchAtLoginRequiresApproval = launchAtLoginService.requiresApproval
 
         overlayWindow.setTickHandler { [weak self] in
             self?.refreshOverlayFrame()
@@ -191,6 +196,34 @@ final class AppController: ObservableObject {
 
     func refreshPermissionState() {
         hasScreenCaptureAccess = magnifierService.hasScreenCapturePermission
+    }
+
+    func refreshLaunchAtLoginState() {
+        launchAtLoginEnabled = launchAtLoginService.isEnabled
+        launchAtLoginRequiresApproval = launchAtLoginService.requiresApproval
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try launchAtLoginService.setEnabled(enabled)
+            refreshLaunchAtLoginState()
+            if enabled {
+                if launchAtLoginRequiresApproval {
+                    showBanner("已提交开机自启，请在「系统设置 → 通用 → 登录项」中允许 CursorStudio Pro", isError: false)
+                } else {
+                    showBanner("已开启开机自动启动", isError: false)
+                }
+            } else {
+                showBanner("已关闭开机自动启动", isError: false)
+            }
+        } catch {
+            refreshLaunchAtLoginState()
+            showBanner("设置开机自启失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func openLoginItemsSettings() {
+        launchAtLoginService.openSystemLoginItemsSettings()
     }
 
     // MARK: - Event Monitoring
